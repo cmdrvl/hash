@@ -6,6 +6,8 @@ use std::io::{self, BufRead};
 
 use crate::refusal::RefusalEnvelope;
 
+const MAX_JSON_DEPTH: usize = 126;
+
 #[derive(Debug, Clone)]
 pub struct ParsedLine {
     pub line_number: usize,
@@ -100,24 +102,34 @@ impl<'de> Deserialize<'de> for RawArray {
 }
 
 impl RawJson {
-    fn from_raw(raw: Box<RawValue>) -> Result<Self, RawParseError> {
+    fn from_raw(raw: Box<RawValue>, depth: usize) -> Result<Self, RawParseError> {
         let first = raw.get().trim_start().as_bytes().first().copied();
         match first {
             Some(b'{') => {
+                if depth > MAX_JSON_DEPTH {
+                    return Err(RawParseError(
+                        "JSON nesting depth exceeds the supported limit".to_owned(),
+                    ));
+                }
                 let RawObject(entries) = serde_json::from_str(raw.get())
                     .map_err(|error| RawParseError(error.to_string()))?;
                 let entries = entries
                     .into_iter()
-                    .map(|(key, value)| Ok((key, Self::from_raw(value)?)))
+                    .map(|(key, value)| Ok((key, Self::from_raw(value, depth + 1)?)))
                     .collect::<Result<_, RawParseError>>()?;
                 Ok(Self::Object(last_wins(entries)))
             }
             Some(b'[') => {
+                if depth > MAX_JSON_DEPTH {
+                    return Err(RawParseError(
+                        "JSON nesting depth exceeds the supported limit".to_owned(),
+                    ));
+                }
                 let RawArray(values) = serde_json::from_str(raw.get())
                     .map_err(|error| RawParseError(error.to_string()))?;
                 let values = values
                     .into_iter()
-                    .map(Self::from_raw)
+                    .map(|value| Self::from_raw(value, depth + 1))
                     .collect::<Result<_, _>>()?;
                 Ok(Self::Array(values))
             }
@@ -131,7 +143,7 @@ impl RawJson {
     fn generated(value: &Value) -> Self {
         let raw =
             serde_json::value::to_raw_value(value).unwrap_or_else(|_| RawValue::NULL.to_owned());
-        Self::from_raw(raw).unwrap_or_else(|_| Self::Scalar(RawValue::NULL.to_owned()))
+        Self::from_raw(raw, 0).unwrap_or_else(|_| Self::Scalar(RawValue::NULL.to_owned()))
     }
 
     fn render(&self, output: &mut String) -> Result<(), serde_json::Error> {
@@ -216,7 +228,7 @@ impl RawRecord {
     fn parse(line: &str) -> Result<Self, RawParseError> {
         let raw = serde_json::from_str::<Box<RawValue>>(line)
             .map_err(|error| RawParseError(error.to_string()))?;
-        match RawJson::from_raw(raw)? {
+        match RawJson::from_raw(raw, 0)? {
             RawJson::Object(entries) => Ok(Self { entries }),
             RawJson::Array(_) | RawJson::Scalar(_) => {
                 Err(RawParseError("record must be a JSON object".to_owned()))

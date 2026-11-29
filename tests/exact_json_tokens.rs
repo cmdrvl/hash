@@ -26,6 +26,50 @@ fn run_hashbytes(input: &str) -> Output {
     child.wait_with_output().expect("hashbytes should finish")
 }
 
+fn nested_array_record(path: &std::path::Path, depth: usize) -> String {
+    let mut input = format!(
+        r#"{{"version":"vacuum.v0","path":"{}","value":"#,
+        path.display()
+    );
+    input.extend(std::iter::repeat_n('[', depth));
+    input.push('0');
+    input.extend(std::iter::repeat_n(']', depth));
+    input.push_str("}\n");
+    input
+}
+
+fn nested_object_record(path: &std::path::Path, depth: usize) -> String {
+    let mut input = format!(
+        r#"{{"version":"vacuum.v0","path":"{}","value":"#,
+        path.display()
+    );
+    for _ in 0..depth {
+        input.push_str(r#"{"nested":"#);
+    }
+    input.push('0');
+    for _ in 0..depth {
+        input.push('}');
+    }
+    input.push_str("}\n");
+    input
+}
+
+fn nested_mixed_record(path: &std::path::Path, depth: usize) -> String {
+    let mut value = "0".to_owned();
+    for level in 0..depth {
+        if level % 2 == 0 {
+            value = format!("[{value}]");
+        } else {
+            value = format!(r#"{{"nested":{value}}}"#);
+        }
+    }
+    format!(
+        r#"{{"version":"vacuum.v0","path":"{}","value":{value}}}
+"#,
+        path.display()
+    )
+}
+
 #[test]
 fn hash_uses_core_exact_numbers_and_released_duplicate_rendering() {
     let data_path = unique_path("payload");
@@ -129,6 +173,91 @@ fn out_of_range_json_number_is_a_typed_input_refusal() {
     assert_eq!(output.status.code(), Some(2), "stderr: {:?}", output.stderr);
     let stdout = String::from_utf8(output.stdout).expect("stdout should be UTF-8");
     assert!(stdout.contains("E_BAD_INPUT"), "{stdout}");
+}
+
+#[test]
+fn nested_array_depth_matches_released_boundary_and_refuses_deep_input() {
+    let data_path = unique_path("depth-array");
+    std::fs::write(&data_path, b"depth boundary\n").expect("payload writes");
+
+    let very_deep = run_hashbytes(&nested_array_record(&data_path, 20_000));
+    let accepted = run_hashbytes(&nested_array_record(&data_path, 126));
+    let refused = run_hashbytes(&nested_array_record(&data_path, 127));
+
+    assert_eq!(
+        very_deep.status.code(),
+        Some(2),
+        "stderr: {:?}",
+        very_deep.stderr
+    );
+    assert!(
+        String::from_utf8_lossy(&very_deep.stdout).contains("E_BAD_INPUT"),
+        "stdout: {:?}",
+        very_deep.stdout
+    );
+    assert_eq!(
+        accepted.status.code(),
+        Some(0),
+        "stderr: {:?}",
+        accepted.stderr
+    );
+    assert_eq!(
+        refused.status.code(),
+        Some(2),
+        "stderr: {:?}",
+        refused.stderr
+    );
+    assert!(
+        String::from_utf8_lossy(&refused.stdout).contains("E_BAD_INPUT"),
+        "stdout: {:?}",
+        refused.stdout
+    );
+}
+
+#[test]
+fn nested_object_and_mixed_depth_match_released_boundary() {
+    let data_path = unique_path("depth-object-mixed");
+    std::fs::write(&data_path, b"depth boundary\n").expect("payload writes");
+
+    let object_accepted = run_hashbytes(&nested_object_record(&data_path, 126));
+    let object_refused = run_hashbytes(&nested_object_record(&data_path, 127));
+    let mixed_accepted = run_hashbytes(&nested_mixed_record(&data_path, 126));
+    let mixed_refused = run_hashbytes(&nested_mixed_record(&data_path, 127));
+
+    assert_eq!(
+        object_accepted.status.code(),
+        Some(0),
+        "object depth 126 stderr: {:?}",
+        object_accepted.stderr
+    );
+    assert_eq!(
+        object_refused.status.code(),
+        Some(2),
+        "object depth 127 stderr: {:?}",
+        object_refused.stderr
+    );
+    assert!(
+        String::from_utf8_lossy(&object_refused.stdout).contains("E_BAD_INPUT"),
+        "object stdout: {:?}",
+        object_refused.stdout
+    );
+    assert_eq!(
+        mixed_accepted.status.code(),
+        Some(0),
+        "mixed depth 126 stderr: {:?}",
+        mixed_accepted.stderr
+    );
+    assert_eq!(
+        mixed_refused.status.code(),
+        Some(2),
+        "mixed depth 127 stderr: {:?}",
+        mixed_refused.stderr
+    );
+    assert!(
+        String::from_utf8_lossy(&mixed_refused.stdout).contains("E_BAD_INPUT"),
+        "mixed stdout: {:?}",
+        mixed_refused.stdout
+    );
 }
 
 #[test]
