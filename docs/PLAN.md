@@ -175,7 +175,13 @@ The input stream itself is invalid (not JSONL, missing required fields) or a pip
 
 ## Output Record Schema (`hash.v0`)
 
-Each record passes through all upstream fields and adds hash fields:
+Each record passes through all upstream fields and adds hash fields. Pass-through
+JSON values retain their original token spelling, including nested values such
+as `1.50`, `1e3`, and `-0`. Output object keys use deterministic lexical
+ordering. Duplicate input keys remain present unless they are one of the
+hash-managed fields, which are replaced with their canonical output values. This
+affects JSON serialization only; `bytes_hash` remains the hash of the input
+file bytes:
 
 ```json
 {

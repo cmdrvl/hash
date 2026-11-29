@@ -38,10 +38,11 @@ struct StreamOutcome {
 struct PendingRecord {
     line_number: usize,
     record: Value,
+    raw_record: pipeline::reader::RawRecord,
 }
 
 struct ProcessedRecord {
-    record: Value,
+    raw_record: pipeline::reader::RawRecord,
     warning_event: Option<progress::WarningEvent>,
     skipped: bool,
 }
@@ -348,6 +349,7 @@ fn process_jsonl_stream(
         pending_records.push(PendingRecord {
             line_number: parsed_line.line_number,
             record: parsed_line.record,
+            raw_record: parsed_line.raw_record,
         });
 
         if pending_records.len() >= batch_size {
@@ -531,7 +533,7 @@ fn flush_pending_records(
             }
         }
 
-        emit_processed_record(&processed_record.record, stream_state)?;
+        emit_processed_record(&processed_record.raw_record, stream_state)?;
 
         if processed_record.skipped {
             *stream_state.any_skipped = true;
@@ -548,6 +550,7 @@ fn process_record(
     let PendingRecord {
         line_number,
         record,
+        mut raw_record,
     } = pending;
 
     let Some(record_obj) = record.as_object() else {
@@ -564,8 +567,9 @@ fn process_record(
     };
 
     if pipeline::enricher::is_skipped(record_obj) {
+        raw_record.apply_skipped(&record);
         return Ok(ProcessedRecord {
-            record: pipeline::enricher::process_skipped_record(record),
+            raw_record,
             warning_event: None,
             skipped: true,
         });
@@ -583,24 +587,20 @@ fn process_record(
         .to_owned();
 
     match hash::hash_file(std::path::Path::new(&path_str), algorithm) {
-        Ok(file_hash) => Ok(ProcessedRecord {
-            record: pipeline::enricher::process_hashed_record(
-                record,
-                file_hash,
-                algorithm.prefix(),
-            ),
-            warning_event: None,
-            skipped: false,
-        }),
+        Ok(file_hash) => {
+            raw_record.apply_hashed(&record, &file_hash, algorithm.prefix());
+            Ok(ProcessedRecord {
+                raw_record,
+                warning_event: None,
+                skipped: false,
+            })
+        }
         Err(io_err) => {
             let warning_message = format!("skipped: {io_err}");
 
+            raw_record.apply_io_failed(&record, &path_str, &io_err.to_string());
             Ok(ProcessedRecord {
-                record: pipeline::enricher::process_io_failed_record(
-                    record,
-                    &path_str,
-                    &io_err.to_string(),
-                ),
+                raw_record,
                 warning_event: Some(progress::WarningEvent::new(&path_str, &warning_message)),
                 skipped: true,
             })
@@ -609,19 +609,19 @@ fn process_record(
 }
 
 fn emit_processed_record(
-    record: &Value,
+    record: &pipeline::reader::RawRecord,
     stream_state: &mut StreamState<'_>,
 ) -> Result<(), Box<refusal::RefusalEnvelope>> {
     use std::io::Write;
 
-    let mut rendered = Vec::new();
-    output::jsonl::write_json_line(&mut rendered, record)
+    let rendered = record
+        .render_line()
         .map_err(|err| Box::new(refusal::RefusalEnvelope::io_error(err.to_string())))?;
     stream_state
         .stdout
-        .write_all(&rendered)
+        .write_all(rendered.as_bytes())
         .map_err(|err| Box::new(refusal::RefusalEnvelope::io_error(err.to_string())))?;
-    stream_state.output_hasher.update(&rendered);
+    stream_state.output_hasher.update(rendered.as_bytes());
 
     *stream_state.processed += 1;
     if stream_state.progress_enabled {
