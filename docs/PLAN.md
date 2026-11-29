@@ -175,13 +175,16 @@ The input stream itself is invalid (not JSONL, missing required fields) or a pip
 
 ## Output Record Schema (`hash.v0`)
 
-Each record passes through all upstream fields and adds hash fields. Pass-through
-JSON values retain their original token spelling, including nested values such
-as `1.50`, `1e3`, and `-0`. Output object keys use deterministic lexical
-ordering. Duplicate input keys remain present unless they are one of the
-hash-managed fields, which are replaced with their canonical output values. This
-affects JSON serialization only; `bytes_hash` remains the hash of the input
-file bytes:
+Each record passes through all upstream fields and adds hash fields. JSON
+numbers are parsed from their original tokens with the shared bounded exact
+decimal type, so equality and rendering do not depend on `f64`. Ordinary
+numbers retain the released presentation (`1.50` becomes `1.5`, `1e2` becomes
+`100.0`, and `-0` becomes `-0.0`); numbers the released renderer would round
+are emitted exactly. Strings and keys use the released JSON renderer. Output
+object keys use deterministic lexical ordering, and duplicate keys use the
+last-wins rule recursively. The managed fields are replaced with their
+canonical output values. This affects JSON serialization only;
+`bytes_hash` remains the hash of the input file bytes:
 
 ```json
 {
@@ -660,7 +663,8 @@ Provide test fixtures in `tests/fixtures/`:
 - **Empty file test:** zero-byte file produces the known empty-input hash
 - **Golden hash tests:** `hello.txt` with known content produces exact expected hash
 - **Algorithm selection:** `--algorithm sha256` vs `--algorithm blake3` produce different (correct) hashes
-- **Passthrough tests:** all upstream fields preserved, only `version` and `tool_versions` changed
+- **Passthrough tests:** all upstream fields preserved, only `version` and `tool_versions` changed; JSON rendering follows the released rules, with exact decimal handling for values outside the released numeric range
+- **Duplicate-key tests:** nested duplicate keys resolve last-wins, matching released serde/JSON behavior
 - **Upstream _skipped passthrough:** records with `_skipped: true` are passed through without hashing
 - **New _skipped tests:** files that can't be read produce `_skipped` records with warnings
 - **Warning accumulation:** hash appends to existing `_warnings` array from upstream

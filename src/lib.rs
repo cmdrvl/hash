@@ -37,7 +37,6 @@ struct StreamOutcome {
 
 struct PendingRecord {
     line_number: usize,
-    record: Value,
     raw_record: pipeline::reader::RawRecord,
 }
 
@@ -348,7 +347,6 @@ fn process_jsonl_stream(
         let parsed_line = pipeline::reader::parse_json_line(&buffer, line_number)?;
         pending_records.push(PendingRecord {
             line_number: parsed_line.line_number,
-            record: parsed_line.record,
             raw_record: parsed_line.raw_record,
         });
 
@@ -549,25 +547,11 @@ fn process_record(
 ) -> Result<ProcessedRecord, Box<refusal::RefusalEnvelope>> {
     let PendingRecord {
         line_number,
-        record,
         mut raw_record,
     } = pending;
 
-    let Some(record_obj) = record.as_object() else {
-        return Err(Box::new(
-            refusal::RefusalEnvelope::from_code(
-                refusal::RefusalCode::BadInput,
-                serde_json::json!({
-                    "line": line_number,
-                    "error": "record must be a JSON object"
-                }),
-            )
-            .with_next_command("vacuum <ROOT> | hashbytes"),
-        ));
-    };
-
-    if pipeline::enricher::is_skipped(record_obj) {
-        raw_record.apply_skipped(&record);
+    if raw_record.is_skipped() {
+        raw_record.apply_skipped_raw();
         return Ok(ProcessedRecord {
             raw_record,
             warning_event: None,
@@ -575,20 +559,16 @@ fn process_record(
         });
     }
 
-    let path_str = record
-        .get("path")
-        .and_then(|value| value.as_str())
-        .ok_or_else(|| {
-            Box::new(refusal::RefusalEnvelope::bad_input_missing_field(
-                line_number,
-                "path",
-            ))
-        })?
-        .to_owned();
+    let path_str = raw_record.string_field("path").ok_or_else(|| {
+        Box::new(refusal::RefusalEnvelope::bad_input_missing_field(
+            line_number,
+            "path",
+        ))
+    })?;
 
     match hash::hash_file(std::path::Path::new(&path_str), algorithm) {
         Ok(file_hash) => {
-            raw_record.apply_hashed(&record, &file_hash, algorithm.prefix());
+            raw_record.apply_hashed_raw(&file_hash, algorithm.prefix());
             Ok(ProcessedRecord {
                 raw_record,
                 warning_event: None,
@@ -598,7 +578,7 @@ fn process_record(
         Err(io_err) => {
             let warning_message = format!("skipped: {io_err}");
 
-            raw_record.apply_io_failed(&record, &path_str, &io_err.to_string());
+            raw_record.apply_io_failed_raw(&path_str, &io_err.to_string());
             Ok(ProcessedRecord {
                 raw_record,
                 warning_event: Some(progress::WarningEvent::new(&path_str, &warning_message)),

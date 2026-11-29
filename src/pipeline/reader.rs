@@ -1,14 +1,14 @@
+use cmdrvl_core::exact_decimal::ExactDecimal;
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, value::RawValue};
 use std::fmt;
 use std::io::{self, BufRead};
 
-use crate::refusal::{RefusalCode, RefusalEnvelope};
+use crate::refusal::RefusalEnvelope;
 
 #[derive(Debug, Clone)]
 pub struct ParsedLine {
     pub line_number: usize,
-    pub record: Value,
     pub raw_record: RawRecord,
 }
 
@@ -110,7 +110,7 @@ impl RawJson {
                     .into_iter()
                     .map(|(key, value)| Ok((key, Self::from_raw(value)?)))
                     .collect::<Result<_, RawParseError>>()?;
-                Ok(Self::Object(entries))
+                Ok(Self::Object(last_wins(entries)))
             }
             Some(b'[') => {
                 let RawArray(values) = serde_json::from_str(raw.get())
@@ -121,14 +121,17 @@ impl RawJson {
                     .collect::<Result<_, _>>()?;
                 Ok(Self::Array(values))
             }
-            _ => Ok(Self::Scalar(raw)),
+            _ => {
+                validate_scalar(raw.get())?;
+                Ok(Self::Scalar(raw))
+            }
         }
     }
 
     fn generated(value: &Value) -> Self {
-        Self::Scalar(
-            serde_json::value::to_raw_value(value).unwrap_or_else(|_| RawValue::NULL.to_owned()),
-        )
+        let raw =
+            serde_json::value::to_raw_value(value).unwrap_or_else(|_| RawValue::NULL.to_owned());
+        Self::from_raw(raw).unwrap_or_else(|_| Self::Scalar(RawValue::NULL.to_owned()))
     }
 
     fn render(&self, output: &mut String) -> Result<(), serde_json::Error> {
@@ -157,10 +160,56 @@ impl RawJson {
                 }
                 output.push(']');
             }
-            Self::Scalar(raw) => output.push_str(raw.get()),
+            Self::Scalar(raw) => {
+                let token = raw.get().trim();
+                match token.as_bytes().first().copied() {
+                    Some(b'"') => {
+                        let value = serde_json::from_str::<String>(token)?;
+                        output.push_str(&serde_json::to_string(&value)?);
+                    }
+                    Some(b't') => output.push_str("true"),
+                    Some(b'f') => output.push_str("false"),
+                    Some(b'n') => output.push_str("null"),
+                    _ => {
+                        let decimal = ExactDecimal::parse(token).map_err(|error| {
+                            serde_json::Error::io(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                error.to_string(),
+                            ))
+                        })?;
+                        output.push_str(&decimal.to_normalized_string());
+                    }
+                }
+            }
         }
         Ok(())
     }
+}
+
+fn validate_scalar(token: &str) -> Result<(), RawParseError> {
+    match token.trim().as_bytes().first().copied() {
+        Some(b'"') => serde_json::from_str::<String>(token)
+            .map(|_| ())
+            .map_err(|error| RawParseError(error.to_string())),
+        Some(b't') if token.trim() == "true" => Ok(()),
+        Some(b'f') if token.trim() == "false" => Ok(()),
+        Some(b'n') if token.trim() == "null" => Ok(()),
+        _ => ExactDecimal::parse(token.trim())
+            .map(|_| ())
+            .map_err(|error| RawParseError(error.to_string())),
+    }
+}
+
+fn last_wins(entries: Vec<(String, RawJson)>) -> Vec<(String, RawJson)> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut retained = Vec::with_capacity(entries.len());
+    for (key, value) in entries.into_iter().rev() {
+        if seen.insert(key.clone()) {
+            retained.push((key, value));
+        }
+    }
+    retained.reverse();
+    retained
 }
 
 impl RawRecord {
@@ -200,12 +249,34 @@ impl RawRecord {
         value
     }
 
-    fn update_tool_versions(&mut self, record: &Value) {
-        let mut entries = match (
-            record.get("tool_versions"),
-            self.take_field("tool_versions"),
-        ) {
-            (Some(Value::Object(_)), Some(RawJson::Object(entries))) => entries,
+    fn field(&self, key: &str) -> Option<&RawJson> {
+        self.entries
+            .iter()
+            .find_map(|(candidate, value)| (candidate == key).then_some(value))
+    }
+
+    pub fn string_field(&self, key: &str) -> Option<String> {
+        let RawJson::Scalar(raw) = self.field(key)? else {
+            return None;
+        };
+        serde_json::from_str(raw.get()).ok()
+    }
+
+    fn has_non_null_field(&self, key: &str) -> bool {
+        match self.field(key) {
+            Some(RawJson::Scalar(raw)) => raw.get().trim() != "null",
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    pub(crate) fn is_skipped(&self) -> bool {
+        matches!(self.field("_skipped"), Some(RawJson::Scalar(raw)) if raw.get().trim() == "true")
+    }
+
+    fn update_tool_versions(&mut self) {
+        let mut entries = match self.take_field("tool_versions") {
+            Some(RawJson::Object(entries)) => entries,
             _ => Vec::new(),
         };
         entries.retain(|(key, _)| key != "hash");
@@ -216,7 +287,7 @@ impl RawRecord {
         self.replace_field("tool_versions", RawJson::Object(entries));
     }
 
-    pub fn apply_hashed(&mut self, record: &Value, bytes_hash: &str, algorithm: &str) {
+    pub(crate) fn apply_hashed_raw(&mut self, bytes_hash: &str, algorithm: &str) {
         self.replace_field(
             "version",
             RawJson::generated(&Value::String("hash.v0".to_owned())),
@@ -229,20 +300,20 @@ impl RawRecord {
             "hash_algorithm",
             RawJson::generated(&Value::String(algorithm.to_owned())),
         );
-        self.update_tool_versions(record);
+        self.update_tool_versions();
     }
 
-    pub fn apply_skipped(&mut self, record: &Value) {
+    pub(crate) fn apply_skipped_raw(&mut self) {
         self.replace_field(
             "version",
             RawJson::generated(&Value::String("hash.v0".to_owned())),
         );
         self.replace_field("bytes_hash", RawJson::generated(&Value::Null));
         self.replace_field("hash_algorithm", RawJson::generated(&Value::Null));
-        self.update_tool_versions(record);
+        self.update_tool_versions();
     }
 
-    pub fn apply_io_failed(&mut self, record: &Value, path: &str, io_error: &str) {
+    pub(crate) fn apply_io_failed_raw(&mut self, path: &str, io_error: &str) {
         self.replace_field(
             "version",
             RawJson::generated(&Value::String("hash.v0".to_owned())),
@@ -250,8 +321,8 @@ impl RawRecord {
         self.replace_field("bytes_hash", RawJson::generated(&Value::Null));
         self.replace_field("hash_algorithm", RawJson::generated(&Value::Null));
 
-        let mut warnings = match (record.get("_warnings"), self.take_field("_warnings")) {
-            (Some(Value::Array(_)), Some(RawJson::Array(values))) => values,
+        let mut warnings = match self.take_field("_warnings") {
+            Some(RawJson::Array(values)) => values,
             _ => Vec::new(),
         };
         warnings.push(RawJson::generated(&serde_json::json!({
@@ -265,7 +336,19 @@ impl RawRecord {
         })));
         self.replace_field("_skipped", RawJson::generated(&Value::Bool(true)));
         self.replace_field("_warnings", RawJson::Array(warnings));
-        self.update_tool_versions(record);
+        self.update_tool_versions();
+    }
+
+    pub fn apply_hashed(&mut self, _record: &Value, bytes_hash: &str, algorithm: &str) {
+        self.apply_hashed_raw(bytes_hash, algorithm);
+    }
+
+    pub fn apply_skipped(&mut self, _record: &Value) {
+        self.apply_skipped_raw();
+    }
+
+    pub fn apply_io_failed(&mut self, _record: &Value, path: &str, io_error: &str) {
+        self.apply_io_failed_raw(path, io_error);
     }
 }
 
@@ -275,46 +358,26 @@ pub fn read_line<R: BufRead>(reader: &mut R, buffer: &mut String) -> io::Result<
 }
 
 pub fn parse_json_line(line: &str, line_number: usize) -> Result<ParsedLine, Box<RefusalEnvelope>> {
-    let record = serde_json::from_str::<Value>(line).map_err(|error| {
-        Box::new(RefusalEnvelope::bad_input_parse_error(
-            line_number,
-            error.to_string(),
-        ))
-    })?;
-    ensure_required_fields(&record, line_number)?;
     let raw_record = RawRecord::parse(line).map_err(|error| {
         Box::new(RefusalEnvelope::bad_input_parse_error(
             line_number,
             error.to_string(),
         ))
     })?;
+    ensure_required_fields(&raw_record, line_number)?;
 
     Ok(ParsedLine {
         line_number,
-        record,
         raw_record,
     })
 }
 
-fn ensure_required_fields(record: &Value, line_number: usize) -> Result<(), Box<RefusalEnvelope>> {
-    let Some(object) = record.as_object() else {
-        return Err(Box::new(
-            RefusalEnvelope::from_code(
-                RefusalCode::BadInput,
-                serde_json::json!({
-                    "line": line_number,
-                    "error": "record must be a JSON object"
-                }),
-            )
-            .with_next_command("vacuum <ROOT> | hashbytes"),
-        ));
-    };
-
+fn ensure_required_fields(
+    record: &RawRecord,
+    line_number: usize,
+) -> Result<(), Box<RefusalEnvelope>> {
     for required_field in ["path", "version"] {
-        if object
-            .get(required_field)
-            .is_none_or(serde_json::Value::is_null)
-        {
+        if !record.has_non_null_field(required_field) {
             return Err(Box::new(RefusalEnvelope::bad_input_missing_field(
                 line_number,
                 required_field,

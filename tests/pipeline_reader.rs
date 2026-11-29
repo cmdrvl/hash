@@ -10,9 +10,18 @@ fn parse_json_line_accepts_valid_record_with_required_fields() {
     .expect("valid record should parse");
 
     assert_eq!(parsed.line_number, 3);
-    assert_eq!(parsed.record["path"], "/tmp/input.csv");
-    assert_eq!(parsed.record["version"], "vacuum.v0");
-    assert_eq!(parsed.record["size"], 12);
+    assert_eq!(
+        parsed.raw_record.string_field("path").as_deref(),
+        Some("/tmp/input.csv")
+    );
+    assert_eq!(
+        parsed.raw_record.string_field("version").as_deref(),
+        Some("vacuum.v0")
+    );
+    assert_eq!(
+        parsed.raw_record.render_line().expect("record renders"),
+        "{\"path\":\"/tmp/input.csv\",\"size\":12,\"version\":\"vacuum.v0\"}\n"
+    );
 }
 
 #[test]

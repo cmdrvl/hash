@@ -17,6 +17,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 sha2 = "0.10"
 blake3 = "1.5"
+cmdrvl-core = { git = "https://github.com/cmdrvl/core", rev = "b586ad301501142a663c9905ea243ba268047125", default-features = false }
 chrono = { version = "0.4", features = ["serde"] }
 rayon = "1.8"
 

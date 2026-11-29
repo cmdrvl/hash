@@ -76,13 +76,16 @@ vacuum  →  hash  →  fingerprint  →  lock  →  pack
 
 Each tool reads JSONL from stdin and emits enriched JSONL to stdout. `hash` receives records from `vacuum` and adds `bytes_hash` — the cryptographic content identity that downstream tools depend on.
 
-Hash preserves the original JSON token spelling for values it passes through,
-including nested arrays and objects (for example, `1.50`, `1e3`, and `-0`).
-Object keys are emitted in deterministic lexical order, and duplicate input keys
-that are not hash-managed fields remain present. The managed fields (`version`,
-`bytes_hash`, `hash_algorithm`, and `tool_versions.hash`) are replaced with the
-canonical hash values. The file-content hash itself is computed from the file
-bytes and is unchanged by JSON token spelling.
+Hash preserves the exact value of JSON numbers without routing them through
+`f64`: ordinary values use the released presentation (`1.50` becomes `1.5`,
+`1e2` becomes `100.0`, and `-0` becomes `-0.0`), while values that the released
+renderer would round are emitted exactly. JSON strings and keys use the released
+JSON renderer, object keys are emitted in deterministic lexical order, and
+duplicate keys use the JSON/serde last-wins rule at every nesting level. The
+managed fields (`version`, `bytes_hash`, `hash_algorithm`, and
+`tool_versions.hash`) are replaced with the canonical hash values. The
+file-content hash itself is computed from the file bytes and is unchanged by
+JSON rendering.
 
 ---
 
