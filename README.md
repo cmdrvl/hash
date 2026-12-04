@@ -18,6 +18,8 @@ brew install cmdrvl/tap/cmdrvl-hash
 
 </div>
 
+> **Try hashbytes (`hash`) offline in your browser:** Walk through the interactive 4-step demo and copy-ready Claude Artifact prompt (backed by [`@cmdrvl/web`](https://github.com/cmdrvl/web) WASM) at **[cmdrvl.com/tools/hash/](https://cmdrvl.com/tools/hash/)** (zero uploads, works offline) · Browse all 15 interactive CLI demos at **[cmdrvl.com/tools/](https://cmdrvl.com/tools/)**.
+
 ---
 
 You have a manifest of files. You know they exist. But if someone asks "has this file changed since Tuesday?" — timestamps lie, filenames are meaningless, and `ls -la` proves nothing. You need byte-level proof.
@@ -532,6 +534,19 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
+
+---
+
+## Part of the CMD+RVL Open-Source Suite
+
+- **Interactive offline demo & Claude Artifact prompt: [cmdrvl.com/tools/hash/](https://cmdrvl.com/tools/hash/)**
+- **`vacuum`** ([simulator](https://cmdrvl.com/tools/vacuum/) · [GitHub](https://github.com/cmdrvl/vacuum)) — survey local directories into a deterministic sorted JSONL manifest
+- **`fingerprint`** ([demo](https://cmdrvl.com/tools/fingerprint/) · [GitHub](https://github.com/cmdrvl/fingerprint)) — classify incoming files deterministically against versioned structural templates
+- **`lock`** ([demo](https://cmdrvl.com/tools/lock/) · [GitHub](https://github.com/cmdrvl/lock)) — pin artifact hashes, fingerprints, and tool versions into a self-hashed lockfile
+- **`pack`** ([demo](https://cmdrvl.com/tools/pack/) · [GitHub](https://github.com/cmdrvl/pack)) — seal locks, reports, and profiles into an offline-verifiable evidence pack
+- **`verify`** ([demo](https://cmdrvl.com/tools/verify/) · [GitHub](https://github.com/cmdrvl/verify)) — evaluate declared constraints and ground quotes against pinned sources
+
+Browse all 15 interactive CLI demos at **[cmdrvl.com/tools/](https://cmdrvl.com/tools/)**, embed browser verification with **[`@cmdrvl/web`](https://github.com/cmdrvl/web)**, or inspect the full open-source suite at **[github.com/cmdrvl](https://github.com/cmdrvl)**.
 
 ---
 
